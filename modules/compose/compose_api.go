@@ -25,18 +25,16 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-type stackUpOptionFunc func(s *stackUpOptions)
+type runServices []string
 
-func (f stackUpOptionFunc) applyToStackUp(o *stackUpOptions) {
-	f(o)
+func (services runServices) applyToStackUp(o *stackUpOptions) {
+	o.Services = services
 }
 
 // RunServices is comparable to 'docker compose run' as it only creates a subset of containers
 // instead of all services defined by the project
 func RunServices(serviceNames ...string) StackUpOption {
-	return stackUpOptionFunc(func(o *stackUpOptions) {
-		o.Services = serviceNames
-	})
+	return runServices(serviceNames)
 }
 
 // Deprecated: will be removed in the next major release
@@ -178,6 +176,8 @@ const (
 )
 
 type DockerCompose struct {
+	native *nativeStack
+
 	// used to synchronize operations
 	lock sync.RWMutex
 
@@ -237,12 +237,18 @@ type DockerCompose struct {
 }
 
 func (d *DockerCompose) ServiceContainer(ctx context.Context, svcName string) (*testcontainers.DockerContainer, error) {
-	if nativePodmanConfigured() {
-		return nil, errNativePodman
-	}
 	d.lock.Lock()
 	defer d.lock.Unlock()
 
+	if d.native != nil {
+		if c := d.containers[svcName]; d.native.running && c != nil {
+			return c, nil
+		}
+		return nil, fmt.Errorf("no running native service %q", svcName)
+	}
+	if nativePodmanConfigured() {
+		return nil, errNativePodman
+	}
 	return d.lookupContainer(ctx, svcName)
 }
 
@@ -250,16 +256,29 @@ func (d *DockerCompose) Services() []string {
 	d.lock.Lock()
 	defer d.lock.Unlock()
 
+	if d.native != nil && !d.native.running {
+		return nil
+	}
 	return d.project.ServiceNames()
 }
 
 func (d *DockerCompose) Down(ctx context.Context, opts ...StackDownOption) error {
-	if nativePodmanConfigured() {
-		return errNativePodman
-	}
 	d.lock.Lock()
 	defer d.lock.Unlock()
 
+	if d.native != nil {
+		for _, opt := range opts {
+			switch opt {
+			case RemoveOrphans(false), RemoveVolumes(false):
+			default:
+				return unsupported("Down option %T (%v)", opt, opt)
+			}
+		}
+		return d.nativeDown(ctx)
+	}
+	if nativePodmanConfigured() {
+		return errNativePodman
+	}
 	options := stackDownOptions{
 		DownOptions: api.DownOptions{
 			Project: d.project,
@@ -307,12 +326,15 @@ func (d *DockerCompose) Close() error {
 }
 
 func (d *DockerCompose) Up(ctx context.Context, opts ...StackUpOption) (err error) {
-	if nativePodmanConfigured() {
-		return errNativePodman
-	}
 	d.lock.Lock()
 	defer d.lock.Unlock()
 
+	if d.native != nil {
+		return d.nativeUp(ctx, opts)
+	}
+	if nativePodmanConfigured() {
+		return errNativePodman
+	}
 	d.project, err = d.compileProject(ctx)
 	if err != nil {
 		return err

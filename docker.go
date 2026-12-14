@@ -115,6 +115,10 @@ func (c *DockerContainer) SetTerminationSignal(signal chan bool) {
 }
 
 func (c *DockerContainer) GetContainerID() string {
+	if c.native != nil {
+		// Native lifecycle hooks must use the same immutable identity as teardown.
+		return c.native.resource.ID
+	}
 	return c.ID
 }
 

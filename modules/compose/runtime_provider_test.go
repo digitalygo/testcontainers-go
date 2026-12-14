@@ -100,13 +100,13 @@ func runComposeRuntimeScenario(t *testing.T, scenario string) {
 		})
 		t.Run("stack", func(t *testing.T) {
 			stack, err := NewDockerCompose(file)
-			if stack != nil {
-				defer stack.Close()
-			}
-			require.ErrorContains(t, err, unsupported)
-			require.Nil(t, stack)
-			_, err = NewDockerComposeWith(WithStackReaders(strings.NewReader("services: {}")))
-			require.ErrorContains(t, err, unsupported)
+			require.NoError(t, err)
+			require.ErrorIs(t, stack.Up(t.Context()), os.ErrNotExist)
+			require.NoError(t, stack.Close())
+			stack, err = NewDockerComposeWith(WithStackReaders(strings.NewReader("services: {}")))
+			require.NoError(t, err)
+			require.ErrorIs(t, stack.Up(t.Context()), testcontainers.ErrPodmanUnsupported)
+			require.NoError(t, stack.Down(t.Context()))
 		})
 		t.Run("methods", func(t *testing.T) {
 			var stack DockerCompose

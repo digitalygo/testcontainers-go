@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -498,6 +499,28 @@ func TestHttpStrategyFailsWhileGettingPortDueToUnexpectedContainerStatus(t *test
 	err := wg.WaitUntilReady(context.Background(), target)
 	expected := "unexpected container status \"dead\""
 	require.EqualError(t, err, expected)
+}
+
+func TestHTTPStrategyStandaloneRedirect(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer destination.Close()
+	origin := httptest.NewServer(http.RedirectHandler(destination.URL, http.StatusFound))
+	defer origin.Close()
+	host, port, err := net.SplitHostPort(origin.Listener.Addr().String())
+	require.NoError(t, err)
+	target := &wait.MockStrategyTarget{
+		HostImpl: func(context.Context) (string, error) { return host, nil },
+		MappedPortImpl: func(context.Context, string) (network.Port, error) {
+			return network.MustParsePort(port + "/tcp"), nil
+		},
+		StateImpl: func(context.Context) (*container.State, error) {
+			return &container.State{Running: true}, nil
+		},
+	}
+	strategy := wait.ForHTTP("/").WithPort("8080/tcp").WithStartupTimeout(3 * time.Second)
+	require.NoError(t, strategy.WaitUntilReady(t.Context(), target))
 }
 
 func TestHTTPStrategyFailsWhileRequestSendingDueToOOMKilledContainer(t *testing.T) {

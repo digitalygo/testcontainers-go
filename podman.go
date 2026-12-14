@@ -19,6 +19,8 @@ var ErrPodmanUnsupported = errors.New("unsupported by native Podman")
 type podmanProvider struct {
 	*GenericProviderOptions
 	client *libpod.Client
+	// Non-nil only on a stack-local copy prepared before Compose allocates anything.
+	composeImages map[string]podmanImage
 }
 
 func newPodmanProvider(ctx context.Context, opts *GenericProviderOptions) (GenericProvider, error) {
@@ -26,7 +28,7 @@ func newPodmanProvider(ctx context.Context, opts *GenericProviderOptions) (Gener
 	if err != nil {
 		return nil, err
 	}
-	return &podmanProvider{opts, cli}, nil
+	return &podmanProvider{GenericProviderOptions: opts, client: cli}, nil
 }
 
 func (*podmanProvider) Close() error                 { return nil }
@@ -72,6 +74,44 @@ func (p *podmanProvider) GetNetwork(ctx context.Context, req NetworkRequest) (ne
 	return data.Inspect, err
 }
 
+// PrepareCompose pins cached images and borrowed bridges for a single Up.
+// This capability is private to the native implementation, not GenericProvider.
+func (p podmanProvider) PrepareCompose(ctx context.Context, images, external []string) (GenericProvider, map[string]string, error) {
+	p.composeImages = make(map[string]podmanImage)
+	for _, name := range images {
+		if _, ok := p.composeImages[name]; ok {
+			continue
+		}
+		ref, err := newPrependHubRegistry(p.Config().Config.HubImageNamePrefix).Substitute(name)
+		if err != nil {
+			return nil, nil, err
+		}
+		img, err := p.inspectImage(ctx, ref)
+		if err != nil {
+			return nil, nil, fmt.Errorf("inspect cached Compose image %q: %w", ref, err)
+		}
+		if len(img.Config.Volumes) != 0 {
+			return nil, nil, fmt.Errorf("native Compose image %q declares volumes: %w", ref, ErrPodmanUnsupported)
+		}
+		p.composeImages[name] = img
+	}
+	ids := make(map[string]string)
+	for _, name := range external {
+		var bridge struct {
+			Name, ID, Driver string
+			DNS              bool `json:"dns_enabled"`
+		}
+		if err := p.client.JSON(ctx, http.MethodGet, "/networks/"+url.PathEscape(name)+"/json", nil, nil, &bridge); err != nil {
+			return nil, nil, fmt.Errorf("inspect external network %q: %w", name, err)
+		}
+		if bridge.Name != name || !nativeImageID(bridge.ID) || bridge.Driver != "bridge" || !bridge.DNS {
+			return nil, nil, fmt.Errorf("expected external DNS bridge %q: %w", name, ErrPodmanUnsupported)
+		}
+		ids[name] = bridge.ID
+	}
+	return &p, ids, nil
+}
+
 func (p *podmanProvider) CreateContainer(ctx context.Context, req ContainerRequest) (Container, error) {
 	if err := req.validateContextAndImage(); err != nil {
 		return nil, err
@@ -88,7 +128,13 @@ func (p *podmanProvider) CreateContainer(ctx context.Context, req ContainerReque
 	defaults := []ContainerLifecycleHooks{DefaultLoggingHook(p.Logger), defaultCopyFileToContainerHook(req.Files), defaultLogConsumersHook(req.LogConsumerCfg), defaultReadinessHook()}
 	req.LifecycleHooks = []ContainerLifecycleHooks{combineContainerHooks(defaults, req.LifecycleHooks)}
 	var img podmanImage
-	if req.ShouldBuildImage() {
+	switch {
+	case p.composeImages != nil:
+		var ok bool
+		if img, ok = p.composeImages[req.Image]; !ok || req.ShouldBuildImage() {
+			return nil, fmt.Errorf("unprepared Compose image: %w", ErrPodmanUnsupported)
+		}
+	case req.ShouldBuildImage():
 		if err := req.buildingHook(ctx); err != nil {
 			return nil, err
 		}
@@ -100,7 +146,7 @@ func (p *podmanProvider) CreateContainer(ctx context.Context, req ContainerReque
 		if err = req.builtHook(ctx); err != nil {
 			return nil, err
 		}
-	} else {
+	default:
 		for _, sub := range append(req.ImageSubstitutors, newPrependHubRegistry(p.Config().Config.HubImageNamePrefix)) {
 			image, err := sub.Substitute(req.Image)
 			if err != nil {
@@ -117,11 +163,15 @@ func (p *podmanProvider) CreateContainer(ctx context.Context, req ContainerReque
 		return nil, err
 	}
 	image := spec["image"].(string)
-	if req.ShouldBuildImage() {
+	switch {
+	case p.composeImages != nil:
+		// Unlike standalone SDK requests, Compose publishes only declared ports.
+		delete(spec, "publish_image_ports")
+	case req.ShouldBuildImage():
 		if image != req.Image {
 			return nil, fmt.Errorf("overriding a built image: %w", ErrPodmanUnsupported)
 		}
-	} else {
+	default:
 		img, err = p.ensureImage(ctx, image, req.AlwaysPullImage, req.ImagePlatform)
 	}
 	if err != nil {

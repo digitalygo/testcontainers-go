@@ -139,9 +139,9 @@ func NewDockerCompose(filePaths ...string) (*DockerCompose, error) {
 }
 
 func NewDockerComposeWith(opts ...ComposeStackOption) (_ *DockerCompose, err error) {
-	// Reject native mode before options can create temporary stack files.
+	// Native readers stay in memory, including on validation failures.
 	if nativePodmanConfigured() {
-		return nil, errNativePodman
+		return newNativeCompose(opts)
 	}
 
 	composeOptions := composeStackOptions{
