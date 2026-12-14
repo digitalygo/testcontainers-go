@@ -237,6 +237,9 @@ type DockerCompose struct {
 }
 
 func (d *DockerCompose) ServiceContainer(ctx context.Context, svcName string) (*testcontainers.DockerContainer, error) {
+	if nativePodmanConfigured() {
+		return nil, errNativePodman
+	}
 	d.lock.Lock()
 	defer d.lock.Unlock()
 
@@ -251,6 +254,9 @@ func (d *DockerCompose) Services() []string {
 }
 
 func (d *DockerCompose) Down(ctx context.Context, opts ...StackDownOption) error {
+	if nativePodmanConfigured() {
+		return errNativePodman
+	}
 	d.lock.Lock()
 	defer d.lock.Unlock()
 
@@ -301,6 +307,9 @@ func (d *DockerCompose) Close() error {
 }
 
 func (d *DockerCompose) Up(ctx context.Context, opts ...StackUpOption) (err error) {
+	if nativePodmanConfigured() {
+		return errNativePodman
+	}
 	d.lock.Lock()
 	defer d.lock.Unlock()
 

@@ -1,145 +1,40 @@
 # Using Podman instead of Docker
 
-_Testcontainers for Go_ supports the use of Podman (rootless or rootful) instead of Docker.
+Choose the provider before the first Testcontainers operation. `TESTCONTAINERS_PROVIDER` takes precedence over `provider` in `~/.testcontainers.properties`. If you previously used `podman` to select the Docker-compatible API, see [how to migrate existing tests](../modules/podman.md#migrating-from-the-original-module).
 
-## Using the Podman module
+## Native rootless Podman
 
-Since <a href="https://github.com/testcontainers/testcontainers-go/releases/tag/v0.45.0"><span class="tc-version">:material-tag: v0.45.0</span></a>
-
-Use the [Podman module](../modules/podman.md) to register Podman as a runtime provider.
-Podman must already be installed and running; the module does not install or start it.
-
-Add the module to your project dependencies:
-
-```shell
-go get github.com/testcontainers/testcontainers-go/modules/podman
-```
-
-Import the module in each test package that uses Podman:
-
-```go
-package some_test
-
-import (
-    "testing"
-
-    tc "github.com/testcontainers/testcontainers-go"
-    _ "github.com/testcontainers/testcontainers-go/modules/podman"
-)
-
-func TestSomething(t *testing.T) {
-    ctr, err := tc.Run(t.Context(), "docker.io/nginx:alpine")
-    tc.CleanupContainer(t, ctr)
-    if err != nil {
-        t.Fatal(err)
-    }
-
-    // ...
-}
-```
-
-The import registers the provider without connecting to Podman. Adding the dependency
-to `go.mod` without importing it does not register it.
-
-Select Podman before running your tests:
+Use `podman` for the native Libpod API on Linux. You need a running rootless Podman service with a local Unix socket accessible to the user running the tests. Testcontainers does not install Podman or start its service. The native provider is part of the core package and requires no blank import.
 
 ```shell
 TESTCONTAINERS_PROVIDER=podman go test ./...
 ```
 
 Alternatively, set `provider=podman` in `~/.testcontainers.properties`.
-An explicit provider in code takes precedence over the environment variable,
-which takes precedence over the properties file.
 
-Select the runtime before any Testcontainers operation, including direct client
-construction. Provider modules initialize before Docker host or socket discovery.
+Testcontainers selects one socket:
 
-## Host and network configuration
+1. If `CONTAINER_HOST` is set, it must be a Unix URI with an absolute socket path, for example `unix:///run/user/1000/podman/podman.sock`. An empty or malformed value is an error.
+2. Otherwise, it uses `$XDG_RUNTIME_DIR/podman/podman.sock`.
+3. If `XDG_RUNTIME_DIR` is empty or unset, it uses `/run/user/<effective-uid>/podman/podman.sock`.
 
-Selecting the provider does not configure the Podman endpoint. The module retains
-standard [Docker host detection](../features/configuration.md#docker-host-detection),
-including `DOCKER_HOST` and the `docker.host` property in `~/.testcontainers.properties`.
-The discovered host and socket are also used when starting Ryuk, the resource reaper.
-See the platform-specific setup below for socket activation and Ryuk requirements.
+A missing socket, non-Podman endpoint, rootful server or unsupported API version fails the operation. Native mode does not fall back to `DOCKER_HOST`, Docker's API or a CLI. It uses a local cleanup process rather than Ryuk. The test process must be able to start that helper. Keep the Podman service available during cleanup.
 
-By default _Testcontainers for Go_ takes advantage of the default network settings both Docker and Podman apply to newly created containers.
-It only intervenes when a `ContainerRequest` specifies networks and does not include the default network of the current container provider.
-The Podman module configures the default bridge network as `podman`, so per-container `ProviderPodman` options are unnecessary when Podman is selected through configuration.
+### Limits
 
-## Migrating existing tests
+- The target environment is Linux with rootless Podman 5.4.2 and SELinux disabled. This does not establish support for newer versions, enforcing SELinux configurations, macOS or Windows. Do not disable host security controls to run tests.
+- Native `wait.ForLog` checks the complete decoded log on each poll so regular expressions and submatch callbacks see the full input. Above 1 MiB it returns an error without matching a partial log. Startup failure diagnostics show the first 64 KiB and mark any truncation. These limits do not apply to `Logs`, log consumers or Docker-compatible providers.
+- Native mode does not orchestrate Compose projects. `NewDockerCompose` and `NewDockerComposeWith` return an unsupported error. The deprecated `NewLocalDockerCompose` reports the error through `Invoke` and `Down` without running the Docker executable.
+- Docker-specific clients and tools require a Docker-compatible endpoint. Do not assume native support for image builds, file copying or individual technology modules based on Docker compatibility.
 
-Existing `ProviderPodman` calls, including `WithProvider(ProviderPodman)`, and automatic
-Podman detection continue to work through the built-in compatibility path without
-importing the module. `ProviderPodman` is deprecated, with removal deferred to a future
-breaking release.
+## Docker compatibility
 
-To migrate, import the Podman module and select it through configuration as shown
-above, then remove per-container `ProviderPodman` options. Both paths use the same
-Docker-compatible endpoint discovery and `podman` default bridge network.
+Use `TESTCONTAINERS_PROVIDER=podman-compat` or `provider=podman-compat` for Podman's Docker-compatible API. This mode uses [Docker host detection](../features/configuration.md#docker-host-detection), including `DOCKER_HOST` and the `docker.host` property, and sets `podman` as the default bridge network.
 
-## Podman socket activation
-
-On Linux, the reaper container needs access to Podman's Docker-compatible API to reap containers, so the Podman socket service must be started:
+For example, if your existing Podman service exposes the Docker-compatible API at the user socket:
 
 ```shell
-systemctl --user start podman.socket
+DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock" TESTCONTAINERS_PROVIDER=podman-compat go test ./...
 ```
 
-## macOS
-
-On macOS, automatic Podman detection may fail and prevent Ryuk from starting.
-Import the Podman module and explicitly select Podman as described above.
-To use Ryuk:
-
-1. Run Podman in rootful mode:
-
-    ```shell
-    podman machine stop
-    podman machine set --rootful
-    podman machine start
-    ```
-
-2. Add the following to `~/.testcontainers.properties`:
-
-    ```properties
-    ryuk.container.privileged=true
-    ```
-
-If you cannot use Ryuk, you can [disable it](../features/garbage_collector.md#ryuk),
-but this is not recommended.
-
-## Fedora
-
-`DOCKER_HOST` environment variable must be set
-
-```
-> export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
-```
-
-SELinux may require a custom policy be applied to allow the reaper container to connect to and write to a socket. Once you experience the se-linux error, you can run the following commands to create and install a custom policy.
-
-```
-> sudo ausearch -c 'app' --raw | audit2allow -M my-podman
-> sudo semodule -i my-podman.pp
-```
-
-The resulting my-podman.te file should look something like this:
-```
-module my-podman2 1.0;
-
-require {
-        type user_tmp_t;
-        type container_runtime_t;
-        type container_t;
-        class sock_file write;
-        class unix_stream_socket connectto;
-}
-
-#============= container_t ==============
-allow container_t container_runtime_t:unix_stream_socket connectto;
-allow container_t user_tmp_t:sock_file write;
-
-```
-
-**NOTE: It will take two rounds of installing a policy, then experiencing the next se-linux issue, install new policy, etc...**
-
+The Docker-compatible path retains [Ryuk cleanup](../features/garbage_collector.md#ryuk). Ryuk needs access to the daemon socket from inside its container. Socket paths and permissions can differ across hosts and virtual machines. Check your runtime's socket access policy before using this mode.

@@ -13,6 +13,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/stretchr/testify/require"
 
+	"github.com/testcontainers/testcontainers-go/internal/logsnapshot"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
@@ -28,6 +29,36 @@ Praesent et diam eget libero egestas mattis sit amet vitae augue.
 Nam tincidunt congue enim, ut porta lorem lacinia consectetur.
 Donec ut libero sed arcu vehicula ultricies a non tortor.
 Lorem ipsum dolor sit amet, consectetur adipiscing elit.`
+
+func TestWaitForLogNativeOpenRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	unavailable := errors.New("logs unavailable")
+	calls := 0
+	target := &wait.MockStrategyTarget{
+		StateImpl: func(context.Context) (*container.State, error) {
+			return &container.State{Running: true}, nil
+		},
+		LogsImpl: func(ctx context.Context) (io.ReadCloser, error) {
+			logsnapshot.MarkNative(ctx)
+			calls++
+			if calls == 1 {
+				return nil, unavailable
+			}
+			cancel()
+			return nil, ctx.Err()
+		},
+	}
+	err := wait.ForLog("ready").WithPollInterval(time.Millisecond).WaitUntilReady(ctx, target)
+	require.ErrorIs(t, err, unavailable)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 2, calls)
+}
+
+func TestWaitForLogUnmarkedStream(t *testing.T) {
+	target := wait.NopStrategyTarget{ReaderCloser: readCloser(strings.Repeat(".", 1<<20) + "ready")}
+	require.NoError(t, wait.ForLog("ready").WaitUntilReady(t.Context(), target))
+}
 
 func TestWaitForLog(t *testing.T) {
 	t.Run("string", func(t *testing.T) {

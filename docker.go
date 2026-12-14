@@ -65,6 +65,7 @@ var (
 
 // DockerContainer represents a container started using Docker
 type DockerContainer struct {
+	native *podmanResource
 	// Container ID from Docker
 	ID           string
 	WaitingFor   wait.Strategy
@@ -166,6 +167,9 @@ func (c *DockerContainer) PortEndpoint(ctx context.Context, port string, proto s
 // Warning: this is based on your Docker host setting. Will fail if using an SSH tunnel
 // You can use the "TESTCONTAINERS_HOST_OVERRIDE" env variable to set this yourself
 func (c *DockerContainer) Host(ctx context.Context) (string, error) {
+	if c.native != nil {
+		return "127.0.0.1", nil
+	}
 	host, err := c.provider.DaemonHost(ctx)
 	if err != nil {
 		return "", err
@@ -249,10 +253,17 @@ func (c *DockerContainer) Start(ctx context.Context) error {
 		return fmt.Errorf("starting hook: %w", err)
 	}
 
-	if _, err := c.provider.client.ContainerStart(ctx, c.ID, client.ContainerStartOptions{}); err != nil {
+	if c.native != nil {
+		err = c.native.start(ctx)
+	} else {
+		_, err = c.provider.client.ContainerStart(ctx, c.ID, client.ContainerStartOptions{})
+	}
+	if err != nil {
 		return fmt.Errorf("container start: %w", err)
 	}
-	defer c.provider.Close()
+	if c.native == nil {
+		defer c.provider.Close()
+	}
 
 	err = c.startedHook(ctx)
 	if err != nil {
@@ -300,11 +311,17 @@ func (c *DockerContainer) Stop(ctx context.Context, timeout *time.Duration) erro
 		options.Timeout = &timeoutSeconds
 	}
 
-	if _, err := c.provider.client.ContainerStop(ctx, c.ID, options); err != nil {
+	if c.native != nil {
+		err = c.native.stop(ctx, timeout)
+	} else {
+		_, err = c.provider.client.ContainerStop(ctx, c.ID, options)
+	}
+	if err != nil {
 		return fmt.Errorf("container stop: %w", err)
 	}
-
-	defer c.provider.Close()
+	if c.native == nil {
+		defer c.provider.Close()
+	}
 
 	c.isRunning.Store(false)
 
@@ -331,6 +348,9 @@ func (c *DockerContainer) Terminate(ctx context.Context, opts ...TerminateOption
 	}
 
 	options := NewTerminateOptions(ctx, opts...)
+	if c.native != nil {
+		return c.terminatePodman(ctx, options)
+	}
 	err := c.Stop(options.Context(), options.StopTimeout())
 	if err != nil && !isCleanupSafe(err) {
 		return fmt.Errorf("stop: %w", err)
@@ -375,6 +395,9 @@ func (c *DockerContainer) Terminate(ctx context.Context, opts ...TerminateOption
 
 // update container raw info
 func (c *DockerContainer) inspectRawContainer(ctx context.Context) (*client.ContainerInspectResult, error) {
+	if c.native != nil {
+		return c.native.inspect(ctx)
+	}
 	defer c.provider.Close()
 	inspect, err := c.provider.client.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{})
 	if err != nil {
@@ -387,6 +410,9 @@ func (c *DockerContainer) inspectRawContainer(ctx context.Context) (*client.Cont
 // Logs will fetch both STDOUT and STDERR from the current container. Returns a
 // ReadCloser and leaves it up to the caller to extract what it wants.
 func (c *DockerContainer) Logs(ctx context.Context) (io.ReadCloser, error) {
+	if c.native != nil {
+		return c.native.logs(ctx)
+	}
 	rc, err := c.provider.client.ContainerLogs(ctx, c.ID, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
@@ -568,6 +594,9 @@ func (c *DockerContainer) NetworkAliases(ctx context.Context) (map[string][]stri
 // Alternatively, to separate the stdout and stderr from [io.Reader] and interpret these headers properly,
 // [github.com/docker/docker/pkg/stdcopy.StdCopy] from the Docker API should be used.
 func (c *DockerContainer) Exec(ctx context.Context, cmd []string, options ...tcexec.ProcessOption) (int, io.Reader, error) {
+	if c.native != nil {
+		return c.native.exec(ctx, cmd, options)
+	}
 	cli := c.provider.client
 
 	processOptions := tcexec.NewProcessOptions(cmd)
@@ -656,6 +685,9 @@ func (fc *FileFromContainer) Close() error {
 }
 
 func (c *DockerContainer) CopyFileFromContainer(ctx context.Context, filePath string) (io.ReadCloser, error) {
+	if c.native != nil {
+		return c.native.copyFrom(ctx, filePath)
+	}
 	r, err := c.provider.client.CopyFromContainer(ctx, c.ID, client.CopyFromContainerOptions{
 		SourcePath: filePath,
 	})
@@ -701,6 +733,9 @@ func (c *DockerContainer) CopyDirToContainer(ctx context.Context, hostDirPath st
 
 	// create the directory under its parent
 	parent := filepath.Dir(containerParentPath)
+	if c.native != nil {
+		return c.native.copyTo(ctx, parent, buff)
+	}
 
 	_, err = c.provider.client.CopyToContainer(ctx, c.ID, client.CopyToContainerOptions{
 		DestinationPath: parent,
@@ -763,6 +798,9 @@ func (c *DockerContainer) copyToContainer(ctx context.Context, fileContent func(
 		return err
 	}
 
+	if c.native != nil {
+		return c.native.copyTo(ctx, "/", buffer)
+	}
 	_, err = c.provider.client.CopyToContainer(ctx, c.ID, client.CopyToContainerOptions{
 		DestinationPath: "/",
 		Content:         buffer,
@@ -867,7 +905,9 @@ func (c *DockerContainer) startLogProduction(ctx context.Context, opts ...LogPro
 //   - No more logs are available
 func (c *DockerContainer) logProducer(stdout, stderr io.Writer) {
 	// Clean up idle client connections.
-	defer c.provider.Close()
+	if c.native == nil {
+		defer c.provider.Close()
+	}
 
 	// Setup the log options, start from the beginning.
 	options := &client.ContainerLogsOptions{
@@ -912,7 +952,13 @@ func (c *DockerContainer) copyLogsTimeout(stdout, stderr io.Writer, options *cli
 
 // copyLogs copies logs from the container to stdout and stderr.
 func (c *DockerContainer) copyLogs(ctx context.Context, stdout, stderr io.Writer, options client.ContainerLogsOptions) error {
-	rc, err := c.provider.client.ContainerLogs(ctx, c.GetContainerID(), options)
+	var rc io.ReadCloser
+	var err error
+	if c.native != nil {
+		rc, err = c.native.logStream(ctx, true, options.Since)
+	} else {
+		rc, err = c.provider.client.ContainerLogs(ctx, c.GetContainerID(), options)
+	}
 	if err != nil {
 		return fmt.Errorf("container logs: %w", err)
 	}
@@ -1031,6 +1077,7 @@ func (c *DockerContainer) cleanupTermSignal(err error) {
 
 // DockerNetwork represents a network started using Docker
 type DockerNetwork struct {
+	native            *podmanResource
 	ID                string // Network ID from Docker
 	Driver            string
 	Name              string
@@ -1040,6 +1087,9 @@ type DockerNetwork struct {
 
 // Remove is used to remove the network. It is usually triggered by as defer function.
 func (n *DockerNetwork) Remove(ctx context.Context) error {
+	if n.native != nil {
+		return n.native.remove(ctx)
+	}
 	select {
 	// close reaper if it was created
 	case n.terminationSignal <- true:

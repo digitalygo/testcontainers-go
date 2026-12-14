@@ -1,6 +1,6 @@
-// Package podman registers the Podman runtime for configuration-based selection.
-// Import it and set TESTCONTAINERS_PROVIDER=podman or provider=podman in
-// .testcontainers.properties. Importing the package does not connect to Podman.
+// Package podman registers the Docker-compatible podman-compat provider.
+// Native Podman is built into Testcontainers and needs no module import.
+// Importing this package neither selects a provider nor connects to Podman.
 package podman
 
 import (
@@ -16,7 +16,7 @@ type Provider struct{}
 var _ testcontainers.RuntimeProvider = (*Provider)(nil)
 
 func init() {
-	if err := testcontainers.RegisterProvider("podman", func() testcontainers.RuntimeProvider {
+	if err := testcontainers.RegisterProvider("podman-compat", func() testcontainers.RuntimeProvider {
 		return &Provider{}
 	}); err != nil {
 		panic(err)

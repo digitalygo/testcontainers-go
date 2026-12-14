@@ -1,65 +1,30 @@
 # Podman
 
-Since <a href="https://github.com/testcontainers/testcontainers-go/releases/tag/v0.45.0"><span class="tc-version">:material-tag: v0.45.0</span></a>
+The `modules/podman` package configures Podman's **Docker-compatible API**. It sets the default bridge network to `podman` and leaves Docker endpoint discovery to Testcontainers. Importing the package does not select a runtime, start a service or open a connection.
 
-The Podman module registers Podman as a runtime provider for Testcontainers for Go.
-It uses Podman's Docker-compatible API and its `podman` default bridge network.
-Podman must already be running; the module does not start or install it.
+For [native rootless Podman on Linux](../system_requirements/using_podman.md#native-rootless-podman), use the core package without this module.
 
-## Adding this module to your project dependencies
+## Migrating from the original module
 
-```shell
-go get github.com/testcontainers/testcontainers-go/modules/podman
-```
+The module introduced in [v0.45.0](https://github.com/testcontainers/testcontainers-go/releases/tag/v0.45.0) registered `podman` for Docker compatibility. **The meaning of `podman` has changed.** Choose the API you need before the first Testcontainers operation:
 
-Import the module in your test package to register the provider:
+- To keep the Docker-compatible API, change `TESTCONTAINERS_PROVIDER=podman` to `TESTCONTAINERS_PROVIDER=podman-compat`, or change `provider=podman` to `provider=podman-compat` in `~/.testcontainers.properties`. Keep your existing Docker socket and Ryuk configuration.
+- To use Libpod directly, keep `podman` and remove the blank import and any explicit `ProviderPodman` options. Configure the native socket with `CONTAINER_HOST` if it is not in the default location.
+
+The deprecated `ProviderPodman` option and automatic detection of `podman.sock` in `DOCKER_HOST` remain Docker-compatible paths. Neither opts into Libpod. Leaving the module imported does not override native mode or change the default Docker provider.
+
+## Using the compatibility module
+
+Existing test packages can keep this import:
 
 ```go
 import _ "github.com/testcontainers/testcontainers-go/modules/podman"
 ```
 
-Adding the dependency to `go.mod` alone does not register it. Importing the package
-registers the provider without connecting to Podman.
-
-## Selecting Podman
-
-Set the provider before running your tests:
+The module now registers `podman-compat`. For example, with an existing Docker-compatible Podman endpoint:
 
 ```shell
-TESTCONTAINERS_PROVIDER=podman go test ./...
+TESTCONTAINERS_PROVIDER=podman-compat go test ./...
 ```
 
-Alternatively, set `provider=podman` in `~/.testcontainers.properties`.
-An explicit provider in code takes precedence over the environment variable,
-which takes precedence over the properties file.
-
-The module retains standard Testcontainers endpoint and socket discovery.
-See [Using Podman instead of Docker](../system_requirements/using_podman.md)
-for socket activation, `DOCKER_HOST`, and platform-specific Ryuk requirements.
-
-## Migrating existing tests
-
-Existing `ProviderPodman` calls and automatic Podman detection continue to work
-through the built-in compatibility path. You do not have to import the module
-immediately. `ProviderPodman` is deprecated, with removal deferred to a future
-breaking release.
-
-To migrate, import this module and select Podman through configuration before any
-Testcontainers operation. Per-container provider options are then unnecessary
-for tests using that configured runtime.
-
-## Testing the provider
-
-The main CI pipeline runs the core Go module against native rootful Podman on
-Ubuntu 24.04, with Ryuk enabled, for changes to core or `modules/podman`.
-This job does not run the database modules or examples. It runs the core suite
-with the Podman module imported through a temporary Go workspace, and separate
-smoke tests without that import for automatic detection and `ProviderPodman`.
-An orphan-cleanup test verifies that Ryuk deletes stopped containers, networks
-and explicitly labelled volumes after the test process exits.
-
-To run the same tests locally, configure a rootful Podman socket and Ryuk as
-described in the system requirements, then run
-`./.github/scripts/test-core-podman.sh` from the repository root.
-The script temporarily adds provider imports to the core test binaries and
-removes them when it exits. It does not modify core's module dependencies.
+See [Podman endpoint and cleanup requirements](../system_requirements/using_podman.md) for the differences between the two modes.

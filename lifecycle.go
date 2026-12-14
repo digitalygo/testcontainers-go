@@ -12,6 +12,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 
+	"github.com/testcontainers/testcontainers-go/internal/logsnapshot"
 	"github.com/testcontainers/testcontainers-go/log"
 )
 
@@ -310,7 +311,12 @@ func (c *DockerContainer) printLogs(ctx context.Context, cause error) {
 		return
 	}
 
-	b, err := io.ReadAll(reader)
+	var b []byte
+	if c.native != nil {
+		b, err = logsnapshot.Read(ctx, reader, logsnapshot.Diagnostic)
+	} else {
+		b, err = io.ReadAll(reader)
+	}
 	if err != nil {
 		if len(b) > 0 {
 			c.logger.Printf("failed reading container logs: %v\npartial container logs (%s):\n%s", err, cause, b)

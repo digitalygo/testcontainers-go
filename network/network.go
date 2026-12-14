@@ -11,9 +11,10 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/internal/core"
 )
 
-// New creates a new network with a random UUID name, calling the already existing GenericNetwork APIs.
+// New creates a network with a UUID name, or a helper-allocated ULID in native Podman mode.
 // Those existing APIs are deprecated and will be removed in the future, so this function will
 // implement the new network APIs when they will be available.
 // By default, the network is created with the following options:
@@ -32,12 +33,21 @@ func New(ctx context.Context, opts ...NetworkCustomizer) (*testcontainers.Docker
 		}
 	}
 
+	var name string
+	if core.ConfiguredProviderName() == "podman" {
+		if nc.EnableIPv4 != nil || nc.Ingress || nc.ConfigOnly || nc.ConfigFrom != "" || nc.Scope != "" || len(nc.Options) != 0 {
+			return nil, fmt.Errorf("custom Docker network options: %w", testcontainers.ErrPodmanUnsupported)
+		}
+	} else {
+		name = uuid.NewString()
+	}
+
 	//nolint:staticcheck
 	netReq := testcontainers.NetworkRequest{
 		Driver:     nc.Driver,
 		Internal:   nc.Internal,
 		EnableIPv6: nc.EnableIPv6,
-		Name:       uuid.NewString(),
+		Name:       name,
 		Labels:     nc.Labels,
 		Attachable: nc.Attachable,
 		IPAM:       nc.IPAM,

@@ -120,12 +120,12 @@ func TestRuntimeRegistryCanceledInitialCaller(t *testing.T) {
 
 func TestRuntimeRegistrySelection(t *testing.T) {
 	t.Run("legacy compatibility", func(t *testing.T) {
-		for _, name := range []string{"docker", "podman"} {
+		for _, name := range []string{"docker", "podman-compat"} {
 			r := newRuntimeRegistry()
 			cfg, err := r.resolve(t.Context(), name)
 			require.NoError(t, err)
 			require.Empty(t, cfg.DockerHost)
-			if name == "podman" {
+			if name == "podman-compat" {
 				require.Equal(t, "podman", cfg.DefaultBridgeNetwork)
 			} else {
 				require.Equal(t, "bridge", cfg.DefaultBridgeNetwork)
@@ -145,10 +145,11 @@ func TestRuntimeRegistrySelection(t *testing.T) {
 				return RuntimeConfig{DefaultBridgeNetwork: "module-podman"}, nil
 			})
 		}
-		require.NoError(t, r.register("PoDmAn", factory))
+		require.ErrorContains(t, r.register("PoDmAn", factory), "invalid provider")
+		require.NoError(t, r.register("PoDmAn-compat", factory))
 		require.Zero(t, calls)
-		require.ErrorContains(t, r.register("podman", factory), "already registered")
-		cfg, err := r.resolve(t.Context(), "podman")
+		require.ErrorContains(t, r.register("podman-compat", factory), "already registered")
+		cfg, err := r.resolve(t.Context(), "podman-compat")
 		require.NoError(t, err)
 		require.Equal(t, "module-podman", cfg.DefaultBridgeNetwork)
 		require.Equal(t, 1, calls)
