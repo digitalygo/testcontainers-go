@@ -38,6 +38,17 @@ func TestRun(t *testing.T) {
 	require.True(t, state.Running)
 }
 
+// Native Podman cannot remove SDK-built images. Its live test harness owns
+// a separately built, uniquely tagged copy of the same testdata Dockerfile.
+func networkClientFixture() testcontainers.CustomizeRequestOption {
+	if tag := os.Getenv("TC_GO_LOWKEYVAULT_CLIENT_TAG"); tag != "" && testcontainers.ReadConfig().Config.Provider == "podman" {
+		return testcontainers.WithImage("localhost/lowkeyvault-client:" + tag)
+	}
+	return testcontainers.WithDockerfile(testcontainers.FromDockerfile{
+		Context: "testdata", Dockerfile: "Dockerfile", KeepImage: false,
+	})
+}
+
 func TestRun_secretOperationsNetwork(t *testing.T) {
 	ctx := context.Background()
 
@@ -53,19 +64,18 @@ func TestRun_secretOperationsNetwork(t *testing.T) {
 
 	connURL, err := lowkeyVaultContainer.ConnectionURL(ctx, lowkeyvault.Network)
 	require.NoError(t, err)
-	require.NotNil(t, connURL)
+	require.Equal(t, "https://lowkey-vault:8443", connURL)
 
 	tokenURL, err := lowkeyVaultContainer.IdentityEndpoint(ctx, lowkeyvault.Network)
 	require.NoError(t, err)
-	require.NotNil(t, tokenURL)
+	require.Equal(t, "http://lowkey-vault:8080/metadata/identity/oauth2/token", tokenURL)
+	aliases, err := lowkeyVaultContainer.NetworkAliases(ctx)
+	require.NoError(t, err)
+	require.Contains(t, aliases[aNetwork.Name], "lowkey-vault")
+	t.Logf("network aliases: %v; endpoints: %s %s", aliases, connURL, tokenURL)
 
 	networkContainer, err := testcontainers.Run(ctx, "",
-		testcontainers.WithDockerfile(
-			testcontainers.FromDockerfile{
-				Context:    "testdata",
-				Dockerfile: "Dockerfile",
-				KeepImage:  false,
-			}),
+		networkClientFixture(),
 		testcontainers.WithEnv(map[string]string{
 			"IDENTITY_ENDPOINT": tokenURL,
 			"IDENTITY_HEADER":   lowkeyVaultContainer.IdentityHeader(),
@@ -73,7 +83,7 @@ func TestRun_secretOperationsNetwork(t *testing.T) {
 		}),
 		network.WithNetwork(nil, aNetwork),
 		testcontainers.WithWaitStrategy(
-			wait.ForLog("true"),
+			wait.ForLog("true"), wait.ForExit(),
 		),
 	)
 	testcontainers.CleanupContainer(t, networkContainer)
@@ -82,7 +92,9 @@ func TestRun_secretOperationsNetwork(t *testing.T) {
 	state, err := networkContainer.State(ctx)
 	require.NoError(t, err)
 
+	require.False(t, state.Running)
 	require.Equal(t, 0, state.ExitCode)
+	t.Logf("secret round trip: true; client exit: %d", state.ExitCode)
 }
 
 func TestRun_secretOperations(t *testing.T) {
