@@ -125,13 +125,15 @@
 
     <!-- Button to open search modal -->
     {% if "material/search" in config.plugins %}
-      <label class="md-header__button md-icon" for="__search">
-        {% set icon = config.theme.icon.search or "material/magnify" %}
-        {% include ".icons/" ~ icon ~ ".svg" %}
-      </label>
-
-      <!-- Search interface -->
-      {% include "partials/search.html" %}
+      <div class="tc-search">
+        <button type="button" class="md-header__button md-icon tc-search__trigger"
+                aria-label="{{ lang.t('search') }}" aria-haspopup="dialog">
+          {% set icon = config.theme.icon.search or "material/magnify" %}
+          {% include ".icons/" ~ icon ~ ".svg" %}
+        </button>
+        {% include "partials/search.html" %}
+      </div>
+      <script src="{{ 'js/search.js' | url }}" defer></script>
     {% endif %}
 
     <!-- Repository information -->
