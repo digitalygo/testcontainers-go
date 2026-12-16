@@ -374,6 +374,9 @@ func executeCompose(dc *LocalDockerCompose, args []string) ExecError {
 	if dc.runtimeErr != nil {
 		return ExecError{Error: dc.runtimeErr}
 	}
+	if nativePodmanConfigured() {
+		return ExecError{Error: errNativePodman}
+	}
 	if which(dc.Executable) != nil {
 		return ExecError{
 			Command: []string{dc.Executable},

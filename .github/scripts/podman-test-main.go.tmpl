@@ -18,8 +18,8 @@ func TestMain(m *testing.M) {
 	// These subprocesses deliberately select a fake or missing runtime.
 	if os.Getenv("TCGO_RUNTIME_TEST") == "" {
 		cfg, err := core.Runtime(context.Background())
-		if err != nil || cfg.Name != "podman" || !core.HasRegisteredProvider("podman") {
-			fmt.Fprintf(os.Stderr, "Podman CI: selected runtime = %q, registered = %t, error = %v\n", cfg.Name, core.HasRegisteredProvider("podman"), err)
+		if err != nil || cfg.Name != "podman-compat" || !core.HasRegisteredProvider("podman-compat") {
+			fmt.Fprintf(os.Stderr, "Podman CI: selected runtime = %q, registered = %t, error = %v\n", cfg.Name, core.HasRegisteredProvider("podman-compat"), err)
 			code = 1
 		}
 	}

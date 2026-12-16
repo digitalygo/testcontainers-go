@@ -246,7 +246,37 @@ div.md-source__repository {
     padding: 0 12px;
 }
 
+/* Material's focus-visible class also covers Escape after a pointer open. */
+.md-header .tc-search :is(:focus-visible, .focus-visible) {
+    outline: 3px solid var(--color-plum);
+    outline-offset: -3px;
+}
+
 @media screen and (min-width: 60em) {
+    /* Keep the native trigger over Material's existing desktop magnifier. */
+    .tc-search {
+        position: relative;
+    }
+
+    .tc-search .md-search {
+        display: flow-root;
+    }
+
+    .tc-search__trigger {
+        position: absolute;
+        inset-inline-start: 0;
+        inset-block-start: 0;
+        z-index: 3;
+    }
+
+    .tc-search__trigger svg {
+        visibility: hidden;
+    }
+
+    #__search:checked ~ .md-header .tc-search__trigger {
+        visibility: hidden;
+    }
+
     form.md-search__form {
         background-color: #FBFBFF;
         color: var(--color-storm);

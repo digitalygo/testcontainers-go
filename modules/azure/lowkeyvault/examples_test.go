@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/azure/lowkeyvault"
@@ -82,13 +83,17 @@ func ExampleRun_secretOperationsNetwork() {
 	}
 	// }
 
+	aliases, err := lowkeyVaultContainer.NetworkAliases(ctx)
+	if err != nil || !slices.Contains(aliases[aNetwork.Name], "lowkey-vault") {
+		log.Printf("expected lowkey-vault network alias: %v, %v", aliases, err)
+		return
+	}
+	log.Printf("network aliases: %v; endpoints: %s %s", aliases, connURL, identityEndpoint)
+	fmt.Println(connURL)
+	fmt.Println(identityEndpoint)
+
 	networkContainer, err := testcontainers.Run(ctx, "",
-		testcontainers.WithDockerfile(
-			testcontainers.FromDockerfile{
-				Context:    "testdata",
-				Dockerfile: "Dockerfile",
-				KeepImage:  false,
-			}),
+		networkClientFixture(),
 		// configureClient {
 		testcontainers.WithEnv(map[string]string{
 			"IDENTITY_ENDPOINT": identityEndpoint,
@@ -98,7 +103,7 @@ func ExampleRun_secretOperationsNetwork() {
 		// }
 		network.WithNetwork(nil, aNetwork),
 		testcontainers.WithWaitStrategy(
-			wait.ForLog("true"),
+			wait.ForLog("true"), wait.ForExit(),
 		),
 	)
 	defer func() {
@@ -116,8 +121,10 @@ func ExampleRun_secretOperationsNetwork() {
 		return
 	}
 
-	fmt.Println(state.ExitCode == 0)
+	fmt.Println(!state.Running && state.ExitCode == 0)
 
 	// Output:
+	// https://lowkey-vault:8443
+	// http://lowkey-vault:8080/metadata/identity/oauth2/token
 	// true
 }

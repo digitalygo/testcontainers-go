@@ -15,7 +15,11 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/network"
+
+	"github.com/testcontainers/testcontainers-go/internal/waitpolicy"
 )
+
+var errCrossOriginRedirect = errors.New("native Compose HTTP readiness: cross-origin redirect rejected")
 
 // Implement interface
 var (
@@ -301,6 +305,20 @@ func (ws *HTTPStrategy) WaitUntilReady(ctx context.Context, target StrategyTarge
 	endpoint.Scheme = proto
 	endpoint.Host = address
 
+	if waitpolicy.IsNativeCompose(ctx) {
+		tripper.Proxy = nil
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme != proto || req.URL.Host != address {
+				return errCrossOriginRedirect
+			}
+			// Installing a callback replaces net/http's default redirect limit.
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		}
+	}
+
 	if ws.UserInfo != nil {
 		endpoint.User = ws.UserInfo
 	}
@@ -332,6 +350,9 @@ func (ws *HTTPStrategy) WaitUntilReady(ctx context.Context, target StrategyTarge
 			}
 
 			resp, err := client.Do(req)
+			if errors.Is(err, errCrossOriginRedirect) {
+				return errCrossOriginRedirect
+			}
 			if err != nil {
 				continue
 			}

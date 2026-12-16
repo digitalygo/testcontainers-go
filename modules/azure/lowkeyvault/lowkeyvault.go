@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 
 	dockernetwork "github.com/moby/moby/api/types/network"
 	"software.sslmate.com/src/go-pkcs12"
@@ -36,6 +37,28 @@ type Container struct {
 	testcontainers.Container
 	localHostName  string
 	remoteHostName string
+	podmanRequest  *networkRequest
+}
+
+type networkRequest struct {
+	aliases map[string][]string
+}
+
+// Snapshot the final request, not the vault environment, which callers may override.
+func (c *Container) captureAliases(req *testcontainers.GenericContainerRequest) error {
+	if req.ProviderType.UnderlyingProviderType() != testcontainers.ProviderPodman { //nolint:staticcheck // Both Podman modes resolve to this enum.
+		return nil
+	}
+	aliases := make(map[string][]string)
+	for _, name := range req.Networks {
+		if requested := req.NetworkAliases[name]; len(requested) > 0 {
+			aliases[name] = slices.Clone(requested)
+		}
+	}
+	if len(aliases) > 0 {
+		c.podmanRequest = &networkRequest{aliases: aliases}
+	}
+	return nil
 }
 
 // WithNetworkAlias sets the alias of the container for the provided network and adds the specified name as a key vault alias for the default, "localhost", vault.
@@ -58,7 +81,7 @@ func WithNetworkAlias(alias string, forNetwork *testcontainers.DockerNetwork) te
 // Run creates an instance of the Lowkey Vault container type
 func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustomizer) (*Container, error) {
 	// Initialize with module defaults
-	moduleOpts := make([]testcontainers.ContainerCustomizer, 0, 3+len(opts))
+	moduleOpts := make([]testcontainers.ContainerCustomizer, 0, 4+len(opts))
 	moduleOpts = append(moduleOpts,
 		testcontainers.WithExposedPorts(defaultAPIPort, defaultMetadataPort),
 		testcontainers.WithEnv(map[string]string{
@@ -72,10 +95,13 @@ func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustom
 	// Add user-provided options
 	moduleOpts = append(moduleOpts, opts...)
 
+	c := &Container{}
+	moduleOpts = append(moduleOpts, testcontainers.CustomizeRequestOption(c.captureAliases))
 	ctr, err := testcontainers.Run(ctx, img, moduleOpts...)
-	var c *Container
-	if ctr != nil {
-		c = &Container{Container: ctr, localHostName: "", remoteHostName: ""}
+	if ctr == nil {
+		c = nil
+	} else {
+		c.Container = ctr
 	}
 
 	if err != nil {
@@ -227,6 +253,14 @@ func (c *Container) resolveNetworkHostName(ctx context.Context) (string, error) 
 		return "", errors.New("no network aliases found in the Lowkey Vault container")
 	}
 	aliases := hosts[networks[0]]
+	// Podman also reports automatic names and IDs. Never substitute one for a requested alias.
+	if c.podmanRequest != nil {
+		requested := c.podmanRequest.aliases[networks[0]]
+		if len(requested) != 1 || requested[0] == "" || !slices.Contains(aliases, requested[0]) {
+			return "", errors.New("expected one requested network alias present on the Lowkey Vault network")
+		}
+		aliases = requested
+	}
 	if len(aliases) != 1 {
 		return "", fmt.Errorf("the container must have exactly one network alias, but it has %d", len(aliases))
 	}

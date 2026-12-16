@@ -53,7 +53,7 @@ func newRuntimeRegistry() *runtimeRegistry {
 
 func (r *runtimeRegistry) register(name string, factory ProviderFactory) error {
 	name = strings.ToLower(strings.TrimSpace(name))
-	if name == "" || name == "docker" || factory == nil {
+	if name == "" || name == "docker" || name == "podman" || factory == nil {
 		return fmt.Errorf("invalid provider registration %q", name)
 	}
 	r.mu.Lock()
@@ -123,8 +123,8 @@ func initializeRuntime(ctx context.Context, name string, factory ProviderFactory
 		switch name {
 		case "docker":
 			return cfg, nil
-		case "podman":
-			// Compatibility path for users who have not imported modules/podman.
+		case "podman-compat":
+			// Legacy enum and socket autodetection work without modules/podman.
 			cfg.DefaultBridgeNetwork = "podman"
 			return cfg, nil
 		default:
@@ -147,7 +147,7 @@ func initializeRuntime(ctx context.Context, name string, factory ProviderFactory
 }
 
 func isLegacyProvider(name string) bool {
-	return name == "docker" || name == "podman"
+	return name == "docker" || name == "podman-compat"
 }
 
 // ConfiguredProviderName resolves a name without discovering a Docker endpoint.
@@ -156,7 +156,7 @@ func ConfiguredProviderName() string {
 		return name
 	}
 	if strings.Contains(os.Getenv("DOCKER_HOST"), "podman.sock") {
-		return "podman"
+		return "podman-compat"
 	}
 	return "docker"
 }
@@ -170,7 +170,11 @@ func SelectRuntime(name string) error {
 }
 
 func Runtime(ctx context.Context) (RuntimeConfig, error) {
-	return runtimeProviders.resolve(ctx, ConfiguredProviderName())
+	name := ConfiguredProviderName()
+	if name == "podman" {
+		return RuntimeConfig{}, errors.New("native Podman does not provide a Docker client; use podman-compat for Docker API access")
+	}
+	return runtimeProviders.resolve(ctx, name)
 }
 
 func HasRegisteredProvider(name string) bool {

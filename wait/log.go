@@ -8,6 +8,8 @@ import (
 	"io"
 	"regexp"
 	"time"
+
+	"github.com/testcontainers/testcontainers-go/internal/logsnapshot"
 )
 
 // Implement interface
@@ -169,18 +171,32 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 		default:
 			checkErr := checkTarget(ctx, target)
 
-			reader, err := target.Logs(ctx)
+			reader, native, err := logsnapshot.Open(ctx, target.Logs)
 			if err != nil {
+				if native && ctx.Err() != nil {
+					return errors.Join(lastError, checkErr, fmt.Errorf("get logs: %w", err), ctx.Err())
+				}
 				if checkErr != nil {
 					// The container is not usable either, so polling would only run out the timeout.
 					return errors.Join(checkErr, fmt.Errorf("get logs: %w", err))
 				}
 
-				time.Sleep(ws.PollInterval)
+				if native {
+					lastError = fmt.Errorf("get logs: %w", err)
+				}
+				ws.pause(ctx, native)
 				continue
 			}
 
-			b, err := io.ReadAll(reader)
+			var b []byte
+			if native {
+				b, err = logsnapshot.Read(ctx, reader, logsnapshot.Readiness)
+				if err != nil {
+					return errors.Join(lastError, checkErr, fmt.Errorf("read logs: %w", err))
+				}
+			} else {
+				b, err = io.ReadAll(reader)
+			}
 			if err != nil {
 				if checkErr != nil {
 					// The container is not usable either, so polling would only run out the timeout.
@@ -196,7 +212,11 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 				return checkErr
 			}
 
-			if err := ws.check(b); err != nil {
+			err = ws.check(b)
+			if native && ctx.Err() != nil {
+				return errors.Join(lastError, err, ctx.Err())
+			}
+			if err != nil {
 				var errPermanent *PermanentError
 				if errors.As(err, &errPermanent) {
 					return err
@@ -204,12 +224,23 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 
 				lastError = err
 				lastLen = len(b)
-				time.Sleep(ws.PollInterval)
+				ws.pause(ctx, native)
 				continue
 			}
 
 			return nil
 		}
+	}
+}
+
+func (ws *LogStrategy) pause(ctx context.Context, native bool) {
+	if !native {
+		time.Sleep(ws.PollInterval)
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(ws.PollInterval):
 	}
 }
 

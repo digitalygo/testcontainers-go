@@ -30,6 +30,15 @@ const (
 
 var ErrNoStackConfigured = errors.New("no stack files configured")
 
+var (
+	errNativePodman = errors.New("testcontainers Compose does not support native Podman")
+	errLocalSBX     = errors.New("local Docker Compose does not support the sbx runtime; use NewDockerCompose or NewDockerComposeWith")
+)
+
+func nativePodmanConfigured() bool {
+	return core.ConfiguredProviderName() == "podman"
+}
+
 type composeStackOptions struct {
 	Identifier     string
 	Paths          []string
@@ -130,6 +139,11 @@ func NewDockerCompose(filePaths ...string) (*DockerCompose, error) {
 }
 
 func NewDockerComposeWith(opts ...ComposeStackOption) (_ *DockerCompose, err error) {
+	// Native readers stay in memory, including on validation failures.
+	if nativePodmanConfigured() {
+		return newNativeCompose(opts)
+	}
+
 	composeOptions := composeStackOptions{
 		Identifier:     uuid.New().String(),
 		temporaryPaths: make(map[string]bool),
@@ -152,6 +166,11 @@ func NewDockerComposeWith(opts ...ComposeStackOption) (_ *DockerCompose, err err
 	runtimeConfig, err := core.Runtime(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("initialize compose runtime: %w", err)
+	}
+
+	// An explicit runtime selection can differ from the configured provider.
+	if runtimeConfig.Name == "podman" {
+		return nil, errNativePodman
 	}
 
 	// The provider client carries testcontainers runtime settings and headers.
@@ -256,14 +275,20 @@ func NewLocalDockerCompose(filePaths []string, identifier string, opts ...LocalD
 
 	// The shell-based API cannot safely forward a managed runtime's endpoint
 	// without allowing the subprocess to inherit conflicting Docker settings.
-	if core.ConfiguredProviderName() == "sbx" {
-		dc.runtimeErr = errors.New("local Docker Compose does not support the sbx runtime; use NewDockerCompose or NewDockerComposeWith")
-	} else {
+	switch core.ConfiguredProviderName() {
+	case "podman":
+		dc.runtimeErr = errNativePodman
+	case "sbx":
+		dc.runtimeErr = errLocalSBX
+	default:
 		runtimeConfig, runtimeErr := core.Runtime(context.Background())
-		if runtimeErr != nil {
+		switch {
+		case runtimeErr != nil:
 			dc.runtimeErr = fmt.Errorf("initialize local compose runtime: %w", runtimeErr)
-		} else if runtimeConfig.Name == "sbx" {
-			dc.runtimeErr = errors.New("local Docker Compose does not support the sbx runtime; use NewDockerCompose or NewDockerComposeWith")
+		case runtimeConfig.Name == "podman":
+			dc.runtimeErr = errNativePodman
+		case runtimeConfig.Name == "sbx":
+			dc.runtimeErr = errLocalSBX
 		}
 	}
 
@@ -273,8 +298,10 @@ func NewLocalDockerCompose(filePaths []string, identifier string, opts ...LocalD
 		dc.absComposeFilePaths[i] = abs
 	}
 
-	_ = dc.determineVersion()
-	_ = dc.validate()
+	if dc.runtimeErr == nil {
+		_ = dc.determineVersion()
+		_ = dc.validate()
+	}
 
 	dc.Identifier = strings.ToLower(identifier)
 	dc.waitStrategySupplied = false

@@ -1,145 +1,56 @@
 # Using Podman instead of Docker
 
-_Testcontainers for Go_ supports the use of Podman (rootless or rootful) instead of Docker.
+Choose the provider before the first Testcontainers operation. `TESTCONTAINERS_PROVIDER` takes precedence over `provider` in `~/.testcontainers.properties`. If you previously used `podman` to select the Docker-compatible API, see [how to migrate existing tests](../modules/podman.md#migrating-from-the-original-module).
 
-## Using the Podman module
+## Native rootless Podman
 
-Since <a href="https://github.com/testcontainers/testcontainers-go/releases/tag/v0.45.0"><span class="tc-version">:material-tag: v0.45.0</span></a>
-
-Use the [Podman module](../modules/podman.md) to register Podman as a runtime provider.
-Podman must already be installed and running; the module does not install or start it.
-
-Add the module to your project dependencies:
-
-```shell
-go get github.com/testcontainers/testcontainers-go/modules/podman
-```
-
-Import the module in each test package that uses Podman:
-
-```go
-package some_test
-
-import (
-    "testing"
-
-    tc "github.com/testcontainers/testcontainers-go"
-    _ "github.com/testcontainers/testcontainers-go/modules/podman"
-)
-
-func TestSomething(t *testing.T) {
-    ctr, err := tc.Run(t.Context(), "docker.io/nginx:alpine")
-    tc.CleanupContainer(t, ctr)
-    if err != nil {
-        t.Fatal(err)
-    }
-
-    // ...
-}
-```
-
-The import registers the provider without connecting to Podman. Adding the dependency
-to `go.mod` without importing it does not register it.
-
-Select Podman before running your tests:
+Use `podman` for the native Libpod API on Linux. You need a running rootless Podman service with a local Unix socket accessible to the user running the tests. Testcontainers does not install Podman or start its service. The native provider is part of the core package and requires no blank import.
 
 ```shell
 TESTCONTAINERS_PROVIDER=podman go test ./...
 ```
 
 Alternatively, set `provider=podman` in `~/.testcontainers.properties`.
-An explicit provider in code takes precedence over the environment variable,
-which takes precedence over the properties file.
 
-Select the runtime before any Testcontainers operation, including direct client
-construction. Provider modules initialize before Docker host or socket discovery.
+Testcontainers selects one socket:
 
-## Host and network configuration
+1. If `CONTAINER_HOST` is set, it must be a Unix URI with an absolute socket path, for example `unix:///run/user/1000/podman/podman.sock`. An empty or malformed value is an error.
+2. Otherwise, it uses `$XDG_RUNTIME_DIR/podman/podman.sock`.
+3. If `XDG_RUNTIME_DIR` is empty or unset, it uses `/run/user/<effective-uid>/podman/podman.sock`.
 
-Selecting the provider does not configure the Podman endpoint. The module retains
-standard [Docker host detection](../features/configuration.md#docker-host-detection),
-including `DOCKER_HOST` and the `docker.host` property in `~/.testcontainers.properties`.
-The discovered host and socket are also used when starting Ryuk, the resource reaper.
-See the platform-specific setup below for socket activation and Ryuk requirements.
+A missing socket, non-Podman endpoint, rootful server or unsupported API version fails the operation. Native mode does not fall back to `DOCKER_HOST`, Docker's API or a CLI. It uses a local cleanup process rather than Ryuk. The test process must be able to start that helper. Keep the Podman service available during cleanup.
 
-By default _Testcontainers for Go_ takes advantage of the default network settings both Docker and Podman apply to newly created containers.
-It only intervenes when a `ContainerRequest` specifies networks and does not include the default network of the current container provider.
-The Podman module configures the default bridge network as `podman`, so per-container `ProviderPodman` options are unnecessary when Podman is selected through configuration.
+### Limits
 
-## Migrating existing tests
+- The target environment is Linux with rootless Podman 5.4.2 and SELinux disabled. This does not establish support for newer versions, enforcing SELinux configurations, macOS or Windows. Do not disable host security controls to run tests.
+- Native `wait.ForLog` checks the complete decoded log on each poll so regular expressions and submatch callbacks see the full input. Above 1 MiB it returns an error without matching a partial log. Startup failure diagnostics show the first 64 KiB and mark any truncation. These limits do not apply to `Logs`, log consumers or Docker-compatible providers.
+- `NewDockerCompose` and `NewDockerComposeWith` support the [native fixture profile](#native-compose-fixtures). The deprecated `NewLocalDockerCompose` reports an error through `Invoke` and `Down` without running the Docker executable.
+- Docker-specific clients and tools require a Docker-compatible endpoint. Do not assume native support for image builds, file copying or individual technology modules based on Docker compatibility.
 
-Existing `ProviderPodman` calls, including `WithProvider(ProviderPodman)`, and automatic
-Podman detection continue to work through the built-in compatibility path without
-importing the module. `ProviderPodman` is deprecated, with removal deferred to a future
-breaking release.
+### Native Compose fixtures
 
-To migrate, import the Podman module and select it through configuration as shown
-above, then remove per-container `ProviderPodman` options. Both paths use the same
-Docker-compatible endpoint discovery and `podman` default bridge network.
+Use one file or `WithStackReaders` reader and cache the images on the selected rootless server first. `Up` uses compose-go interpolation (`WithEnv` or `WithOsEnv`), validates the complete model, and inspects selected images and borrowed bridges before creating resources. It pins the inspected image IDs. It never pulls, builds or deletes an image. An obsolete `version` field is validated and ignored without a warning.
 
-## Podman socket activation
+- Supply one UTF-8 YAML document with string keys and JSON-compatible values. Native Compose accepts an optional UTF-8 BOM but rejects NUL bytes and YAML directives. Before parsing, it rejects any line starting with `%` after optional BOMs. Quote or indent literal text that starts with `%`. Quote dates to keep them strings. The native input check counts at most 100,000 nodes, including keys and the document root, following compose-go's node safety limit. It rejects YAML aliases, merge keys, custom tags such as `!reset` and `!override`, and port ranges, including ranges introduced by interpolation in unselected services.
+- After parsing the YAML node tree, native Compose checks keys and nesting before decoding the model or interpolating values. Each decoded mapping key may contain at most 256 UTF-8 bytes, including in unselected services. This limits how much path text compose-go copies and scans for each descendant, even when it expands dots in network names above alias lists. The root mapping is level zero. Each mapping key, mapping value or sequence item adds one level. Only scalars may reach level six, as in `services.web.networks.private.aliases[0]`. A long-form port target at `services.web.ports[0].target` is level five. Unsupported fields still fail within this limit.
+- Before substitution, native Compose allows 25,600,000 bytes of estimated scanning across all services. For each decoded string value, it counts the original byte length once plus once per `${` opener. Compose can rescan both a default and the text that follows it. The estimate includes escaped openers and limits each string to 128 openers to bound recursion. Exceeding either limit returns `ErrPodmanUnsupported` before any Libpod request.
+- Native Compose reserves the larger of the raw input size and the decoded YAML scalar bytes, then counts every variable value that compose-go looks up against the same 3,200,000-byte limit. Repeated references, nested substitutions, conditions and unselected services all count, even when a condition discards its value. Each bare `environment` list entry and each null mapping value also counts once, before loading or deduplication. Missing implicit values fail. An explicit `KEY=value` is not a lookup key. Overflow returns `ErrPodmanUnsupported` before any Libpod request. This limit applies to local configuration, not container resources.
+- Use `StackIdentifier` for the project name, not a top-level `name` or `container_name`. The identifier does not confer ownership. Separate stack instances can use the same identifier. Use `WithLogger` for SDK logs.
+- Services support `image`, nonempty `command`, resolved `environment`, `networks` and dynamic TCP `ports` such as `"127.0.0.1:0:8080"` or `"8080"`. The latter leaves the host address to Podman. Image `EXPOSE` declarations alone do not publish ports.
+- Omitted networks use a generated default bridge. Declared bridges can specify `driver: bridge`. Each endpoint gets the service key and its own `aliases` as DNS names. Use lowercase DNS labels for both. `external: true` borrows an existing DNS-enabled bridge by exact `name` or network key. The literal external name `default` is reserved. Attachments do not enroll the bridge in cleanup. A shared bridge also shares its DNS namespace.
+- `RunServices` accepts one nonempty list of distinct service keys. `WaitForService` runs SDK strategies after all selected services start, in service-key order. Use it instead of `Wait(true)`. SDK HTTP waits, including those in `wait.ForAll`, connect directly without environment proxies and follow redirects only within the original scheme, host and port. Caller-defined strategies remain trusted code. `Services` and `ServiceContainer` expose the active selection by key, not alias. `ServiceContainer` returns the actual SDK handle.
+- Overrides across files, `include`, `extends`, profiles, dependencies, custom labels, privilege and namespace controls, non-bridge drivers, static addresses, fixed host ports, recreating services, orphan removal, image removal and volume removal are unsupported. No mounts, Compose volumes or image-declared volumes are accepted. Keep persistent data in caller-managed external services, not this stack. The standalone SDK has separate volume APIs.
 
-On Linux, the reaper container needs access to Podman's Docker-compatible API to reap containers, so the Podman socket service must be started:
+Call `Down` before `Close`. A second `Up` requires that the stack hold no returned container or bridge handles. If a create response was lost, the helper reconciles that request independently. `Down` can succeed and the next `Up` can begin while reconciliation continues. A new allocation may still wait for a network bind. On failure, rollback and `Down` use a fresh two-minute budget independent of caller cancellation. They terminate returned containers in reverse order, then remove owned bridges in reverse order. A failed cleanup returns an error and retains outstanding handles for another `Down`. Successful `Down` is repeatable. The helper verifies identity before deletion. Only container deletion uses force, without cascading to dependents or volumes. Owned network and standalone managed-volume removals never use force. After worker loss the helper uses its own bounded reconciliation budget, not project names. Keep the trusted socket and daemon available. Loss of the helper itself or a prolonged outage can leave resources behind.
+
+## Docker compatibility
+
+Use `TESTCONTAINERS_PROVIDER=podman-compat` or `provider=podman-compat` for Podman's Docker-compatible API. This mode uses [Docker host detection](../features/configuration.md#docker-host-detection), including `DOCKER_HOST` and the `docker.host` property, and sets `podman` as the default bridge network.
+
+For example, if your existing Podman service exposes the Docker-compatible API at the user socket:
 
 ```shell
-systemctl --user start podman.socket
+DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock" TESTCONTAINERS_PROVIDER=podman-compat go test ./...
 ```
 
-## macOS
-
-On macOS, automatic Podman detection may fail and prevent Ryuk from starting.
-Import the Podman module and explicitly select Podman as described above.
-To use Ryuk:
-
-1. Run Podman in rootful mode:
-
-    ```shell
-    podman machine stop
-    podman machine set --rootful
-    podman machine start
-    ```
-
-2. Add the following to `~/.testcontainers.properties`:
-
-    ```properties
-    ryuk.container.privileged=true
-    ```
-
-If you cannot use Ryuk, you can [disable it](../features/garbage_collector.md#ryuk),
-but this is not recommended.
-
-## Fedora
-
-`DOCKER_HOST` environment variable must be set
-
-```
-> export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
-```
-
-SELinux may require a custom policy be applied to allow the reaper container to connect to and write to a socket. Once you experience the se-linux error, you can run the following commands to create and install a custom policy.
-
-```
-> sudo ausearch -c 'app' --raw | audit2allow -M my-podman
-> sudo semodule -i my-podman.pp
-```
-
-The resulting my-podman.te file should look something like this:
-```
-module my-podman2 1.0;
-
-require {
-        type user_tmp_t;
-        type container_runtime_t;
-        type container_t;
-        class sock_file write;
-        class unix_stream_socket connectto;
-}
-
-#============= container_t ==============
-allow container_t container_runtime_t:unix_stream_socket connectto;
-allow container_t user_tmp_t:sock_file write;
-
-```
-
-**NOTE: It will take two rounds of installing a policy, then experiencing the next se-linux issue, install new policy, etc...**
-
+The Docker-compatible path retains [Ryuk cleanup](../features/garbage_collector.md#ryuk). Ryuk needs access to the daemon socket from inside its container. Socket paths and permissions can differ across hosts and virtual machines. Check your runtime's socket access policy before using this mode.
